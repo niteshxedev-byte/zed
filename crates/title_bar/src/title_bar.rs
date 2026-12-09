@@ -4,7 +4,7 @@ mod onboarding_banner;
 mod plan_chip;
 mod update_version;
 
-use crate::application_menu::{ApplicationMenu, show_menus};
+use crate::application_menu::ApplicationMenu;
 use crate::plan_chip::PlanChip;
 use agent_settings::{AgentSettings, WindowLayout};
 use arrayvec::ArrayVec;
@@ -50,7 +50,7 @@ use std::time::Duration;
 use theme::ActiveTheme;
 use ui::{
     Avatar, ButtonLike, ContextMenu, ContextMenuEntry, IconWithIndicator, Indicator, PopoverMenu,
-    PopoverMenuHandle, TintColor, Tooltip, prelude::*, utils::platform_title_bar_height,
+    PopoverMenuHandle, TintColor, Tooltip, prelude::*,
 };
 use update_version::UpdateVersion;
 use util::ResultExt;
@@ -249,8 +249,6 @@ impl Render for TitleBar {
         let button_layout = title_bar_settings.button_layout;
         let is_git_enabled = ProjectSettings::get_global(cx).git.enabled.status;
 
-        let show_menus = show_menus(cx);
-
         let mut children = <ArrayVec<_, 5>>::new();
 
         let mut project_name = None;
@@ -334,7 +332,7 @@ impl Render for TitleBar {
                         || title_bar_settings.show_project_items;
                     title_bar
                         .when_some(
-                            self.application_menu.clone().filter(|_| !show_menus),
+                            self.application_menu.clone(),
                             |title_bar, menu| {
                                 // Hide the project/branch items to make room when the
                                 // menu bar is expanded -- except in accessible mode,
@@ -399,6 +397,16 @@ impl Render for TitleBar {
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    Button::new("titlebar-run-active-file", "Run")
+                        .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::XSmall))
+                        .label_size(LabelSize::Small)
+                        .style(ButtonStyle::Subtle)
+                        .tooltip(Tooltip::text("Run active file in terminal"))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(zed_actions::RunActiveFile), cx);
+                        }),
+                )
                 .child(self.render_call_controls(window, cx))
                 .children(self.render_connection_status(status, cx))
                 .child(self.update_version.clone())
@@ -428,41 +436,11 @@ impl Render for TitleBar {
                 .into_any_element(),
         );
 
-        if show_menus {
-            self.platform_titlebar.update(cx, |this, _| {
-                this.set_button_layout(button_layout);
-                this.set_children(
-                    self.application_menu
-                        .clone()
-                        .map(|menu| menu.into_any_element()),
-                );
-            });
-
-            let height = platform_title_bar_height(window);
-            let title_bar_color = self.platform_titlebar.update(cx, |platform_titlebar, cx| {
-                platform_titlebar.title_bar_color(window, cx)
-            });
-
-            v_flex()
-                .w_full()
-                .child(self.platform_titlebar.clone().into_any_element())
-                .child(
-                    h_flex()
-                        .bg(title_bar_color)
-                        .h(height)
-                        .pl_2()
-                        .justify_between()
-                        .w_full()
-                        .children(children),
-                )
-                .into_any_element()
-        } else {
-            self.platform_titlebar.update(cx, |this, _| {
-                this.set_button_layout(button_layout);
-                this.set_children(children);
-            });
-            self.platform_titlebar.clone().into_any_element()
-        }
+        self.platform_titlebar.update(cx, |this, _| {
+            this.set_button_layout(button_layout);
+            this.set_children(children);
+        });
+        self.platform_titlebar.clone().into_any_element()
     }
 }
 

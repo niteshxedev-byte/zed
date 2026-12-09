@@ -42,6 +42,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Project Panel", project_panel::ToggleFocus),
         MenuItem::action("Outline Panel", outline_panel::ToggleFocus),
+        MenuItem::action("Todo Panel", super::todo_panel::ToggleFocus),
+        MenuItem::action("DSA Runner", super::dsa_runner_panel::ToggleFocus),
+        MenuItem::action("Scratchpad", super::scratchpad_panel::ToggleFocus),
         MenuItem::action("Collab Panel", collab_panel::ToggleFocus),
         MenuItem::action("Terminal Panel", terminal_panel::Toggle),
         MenuItem::action("Debugger Panel", debug_panel::ToggleFocus),
@@ -270,6 +273,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             name: "Run".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("Run Active File", zed_actions::RunActiveFile),
+                MenuItem::action("Run in DSA Runner", super::dsa_runner_panel::RunActive),
+                MenuItem::separator(),
                 MenuItem::action(
                     "Spawn Task",
                     zed_actions::Spawn::ViaModal {
@@ -289,6 +295,17 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Toggle Breakpoint", editor::actions::ToggleBreakpoint),
                 MenuItem::action("Edit Breakpoint", editor::actions::EditLogBreakpoint),
                 MenuItem::action("Clear All Breakpoints", debugger_ui::ClearAllBreakpoints),
+            ],
+        },
+        Menu {
+            name: "Terminal".into(),
+            disabled: false,
+            items: vec![
+                MenuItem::action("New Terminal", workspace::NewTerminal::default()),
+                MenuItem::action("New Center Terminal", workspace::NewCenterTerminal::default()),
+                MenuItem::action("Toggle Terminal", terminal_panel::Toggle),
+                MenuItem::separator(),
+                MenuItem::action("Run Active File", zed_actions::RunActiveFile),
             ],
         },
         Menu {

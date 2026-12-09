@@ -1,5 +1,7 @@
 mod app_menus;
+mod dsa_runner_panel;
 pub mod edit_prediction_registry;
+mod focus_timer;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;
@@ -9,7 +11,9 @@ mod open_listener;
 mod open_url_modal;
 mod quick_action_bar;
 pub mod remote_debug;
+mod scratchpad_panel;
 pub mod telemetry_log;
+mod todo_panel;
 #[cfg(all(target_os = "macos", feature = "visual-tests"))]
 pub mod visual_tests;
 #[cfg(target_os = "windows")]
@@ -196,6 +200,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(quit);
 
     cx.on_action(|_: &RestoreBanner, cx| title_bar::restore_banner(cx));
+    todo_panel::init(cx);
 
     cx.observe_flag::<PanicFeatureFlag, _>({
         let mut added = false;
@@ -628,6 +633,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let git_blame_status = cx.new(|_| git_ui::GitBlameStatus::default());
         let merge_conflict_indicator =
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
+        let focus_timer = cx.new(|_| focus_timer::FocusTimer::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(search_button, window, cx);
             status_bar.add_left_item(lsp_button, window, cx);
@@ -636,6 +642,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(git_blame_status, window, cx);
             status_bar.add_left_item(merge_conflict_indicator, window, cx);
             status_bar.add_left_item(activity_indicator, window, cx);
+            status_bar.add_right_item(focus_timer, window, cx);
             status_bar.add_right_item(edit_prediction_ui, window, cx);
             status_bar.add_right_item(active_buffer_encoding, window, cx);
             status_bar.add_right_item(active_buffer_language, window, cx);
@@ -779,6 +786,11 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
         let channels_panel =
             collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
+        let todo_panel = todo_panel::TodoPanel::load(workspace_handle.clone(), cx.clone());
+        let dsa_runner_panel =
+            dsa_runner_panel::DsaRunnerPanel::load(workspace_handle.clone(), cx.clone());
+        let scratchpad_panel =
+            scratchpad_panel::ScratchpadPanel::load(workspace_handle.clone(), cx.clone());
         let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
 
         async fn add_panel_when_ready(
@@ -803,6 +815,9 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(todo_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(dsa_runner_panel, workspace_handle.clone(), cx.clone()),
+            add_panel_when_ready(scratchpad_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
         );
 
@@ -812,6 +827,77 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
 
         anyhow::Ok(())
     })
+}
+
+fn run_active_file_in_terminal(
+    workspace: &mut Workspace,
+    _: &zed_actions::RunActiveFile,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(abs_path) = workspace.active_item(cx).and_then(|item| {
+        let project_path = item.project_path(cx)?;
+        let worktree = workspace
+            .project()
+            .read(cx)
+            .worktree_for_id(project_path.worktree_id, cx)?;
+        Some(worktree.read(cx).abs_path().join(&*project_path.path))
+    }) else {
+        return;
+    };
+
+    let Some(ext) = abs_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+    else {
+        return;
+    };
+
+    let shell_script = match ext.as_str() {
+        "cpp" | "cc" | "cxx" => {
+            "g++ -std=c++20 -O2 \"$1\" -o /tmp/zed_run_out && /tmp/zed_run_out"
+        }
+        "c" => "gcc -O2 \"$1\" -o /tmp/zed_run_out && /tmp/zed_run_out",
+        "rs" => "rustc \"$1\" -o /tmp/zed_run_out && /tmp/zed_run_out",
+        "py" => "python3 \"$1\"",
+        "js" | "mjs" => "node \"$1\"",
+        "ts" => "bun run \"$1\"",
+        "sh" => "bash \"$1\"",
+        _ => return,
+    };
+
+    window.dispatch_action(Box::new(workspace::Save { save_intent: None }), cx);
+
+    let file_name = abs_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let label = format!("Run {file_name}");
+    let abs_str = abs_path.to_string_lossy().into_owned();
+    let cwd = abs_path.parent().map(PathBuf::from);
+
+    workspace
+        .spawn_in_terminal(
+            task::SpawnInTerminal {
+                id: task::TaskId("run-active-file".into()),
+                full_label: label.clone(),
+                label,
+                command: Some("sh".into()),
+                args: vec![
+                    "-c".into(),
+                    shell_script.into(),
+                    "--".into(),
+                    abs_str.clone(),
+                ],
+                command_label: format!("run {abs_str}"),
+                cwd,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .detach();
 }
 
 fn setup_or_teardown_ai_panel<P: Panel>(
@@ -1325,6 +1411,42 @@ fn register_actions(
                 workspace.toggle_panel_focus::<OutlinePanel>(window, cx);
             },
         )
+        .register_action(
+            |workspace: &mut Workspace,
+             _: &todo_panel::ToggleFocus,
+             window: &mut Window,
+             cx: &mut Context<Workspace>| {
+                workspace.toggle_panel_focus::<todo_panel::TodoPanel>(window, cx);
+            },
+        )
+        .register_action(
+            |workspace: &mut Workspace,
+             _: &dsa_runner_panel::ToggleFocus,
+             window: &mut Window,
+             cx: &mut Context<Workspace>| {
+                workspace.toggle_panel_focus::<dsa_runner_panel::DsaRunnerPanel>(window, cx);
+            },
+        )
+        .register_action(
+            |workspace: &mut Workspace,
+             _: &dsa_runner_panel::RunActive,
+             window: &mut Window,
+             cx: &mut Context<Workspace>| {
+                if let Some(panel) = workspace.panel::<dsa_runner_panel::DsaRunnerPanel>(cx) {
+                    panel.update(cx, |panel, cx| panel.run_active(cx));
+                }
+                workspace.focus_panel::<dsa_runner_panel::DsaRunnerPanel>(window, cx);
+            },
+        )
+        .register_action(
+            |workspace: &mut Workspace,
+             _: &scratchpad_panel::ToggleFocus,
+             window: &mut Window,
+             cx: &mut Context<Workspace>| {
+                workspace.toggle_panel_focus::<scratchpad_panel::ScratchpadPanel>(window, cx);
+            },
+        )
+        .register_action(run_active_file_in_terminal)
         .register_action(
             |workspace: &mut Workspace,
              _: &collab_ui::collab_panel::ToggleFocus,
